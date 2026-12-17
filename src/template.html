@@ -275,6 +275,20 @@
   html:lang(en) .axis .sd { height:122px; }
   html:lang(en) .axis .sd .t { text-orientation:mixed; font-size:11px; }
   html:lang(en) .ev { grid-template-columns:120px 16px minmax(0,1fr); }
+  /* 英文 Reset：按钮默认的左右内边距只给字留 15px，单词放不下就往右溢出；去掉内边距与字距才居中 */
+  html:lang(en) .zoomers button.reset { padding:0; letter-spacing:0; }
+  /* 全屏：顶栏、时间轴刻度、索引栏都藏起来，只留说明栏与地图；播放列（▶、1×）横过来放在说明栏左边。
+     按钮在「复位」下面，与上面各键同样间距，细线画在两键之间的空隙正中 */
+  #zfs { position:relative; }
+  #zfs::before { content:""; position:absolute; left:5px; right:5px; top:-2px; border-top:1px solid var(--rule-soft); }
+  .app.fullmap { grid-template-rows:auto minmax(0,1fr); }
+  .app.fullmap > .masthead, .app.fullmap .axiswrap, .app.fullmap .index { display:none; }
+  .app.fullmap .playcol { width:auto; display:flex; }
+  .app.fullmap .play { width:40px; }
+  .app.fullmap .speed { border-top:0; border-left:1px solid var(--rule-soft); padding:0 9px; }
+  .app.fullmap .caption { border-top:0; padding-top:7px; }
+  .app.fullmap .stage { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+  .app.fullmap .stage[data-view="map"] .langsw { right:14px; }
   @media (prefers-reduced-motion: reduce) { * { transition:none !important; animation:none !important; } }
 </style>
 </head>
@@ -329,6 +343,7 @@
         <button id="zin" title="放大" aria-label="放大" data-ta="zin" data-tt="zin">＋</button>
         <button id="zout" title="缩小" aria-label="缩小" data-ta="zout" data-tt="zout">－</button>
         <button id="zreset" class="reset" title="复位" aria-label="复位" data-ta="reset" data-tt="reset" data-t="reset">复位</button>
+        <button id="zfs" class="reset" title="全屏" aria-label="全屏">全屏</button>
       </div>
       <div class="float legend" id="legendbox">
         <h2><span data-t="legend">图例</span><button id="legtoggle" aria-expanded="true">收起</button></h2>
@@ -373,6 +388,7 @@
       playaxis: "播放时间轴", play: "播放", pause: "暂停", years: "年代", speed: "倍速（1× / 2×）",
       prev: "上一个节点", next: "下一个节点", prev_k: "上一个节点（←）", next_k: "下一个节点（→）",
       zin: "放大", zout: "缩小", reset: "复位", legend: "图例", hide: "收起", show: "展开", inset: "索引图", inset_cap: "索引",
+      fs: "全屏", fs_x: "退出", fs_a: "全屏", fs_xa: "退出全屏", fs_t: "全屏：只留说明栏与地图（再点一次或按 Esc 退出）", fs_xt: "退出全屏（Esc）",
       foot: "疆域据文献与谭其骧《中国历史地图集》战国图大意推定，边界为示意；战役只显示本期（上一节点之后至本节点）。秦郡依后晓荣五十四郡说，郡界由郡治就近推算，仅示意。点击国名、地名、河流、山脉均可查看说明。",
       count: (y, n, m) => `${y} · ${n} 国 · 视野内 ${m} 处地点`, tribe: "部族", notYet: "尚未立国",
       thisPeriod: "本期战役", outside: "诸夏以外", alive: c => `存 · 都${c}`, gone: "已亡",
@@ -393,6 +409,7 @@
       playaxis: "Play the timeline", play: "Play", pause: "Pause", years: "Years", speed: "Playback speed (1× / 2×)",
       prev: "Previous node", next: "Next node", prev_k: "Previous node (←)", next_k: "Next node (→)",
       zin: "Zoom in", zout: "Zoom out", reset: "Reset", legend: "Legend", hide: "Hide", show: "Show", inset: "Locator map", inset_cap: "Locator",
+      fs: "Full screen", fs_x: "Exit", fs_a: "Full screen", fs_xa: "Exit full screen", fs_t: "Full screen: caption and map only (click again or press Esc to exit)", fs_xt: "Exit full screen (Esc)",
       foot: "Territories are reconstructed from the sources and the general outline of the Warring States maps in Tan Qixiang's Historical Atlas of China; boundaries are schematic. Battles are shown for the current period only (after the previous node, up to this one). Qin commanderies follow Hou Xiaorong's 54-commandery reconstruction; their boundaries are inferred from the seats and are schematic. Click any state, place, river or mountain range for notes.",
       count: (y, n, m) => `${y} · ${n} states · ${m} places in view`, tribe: "tribal people", notYet: "not yet founded",
       thisPeriod: "Battles this period", outside: "outside the Zhou states", alive: c => `extant · capital ${c}`, gone: "fallen",
@@ -603,6 +620,7 @@
   let W = 800, H = 600;
   const view = { cx: 0, cy: 0, k: 1 };
   let hovered = null, selected = null, activeFit = "all", query = "";
+  let lastFit = null;              // 最近一次「收进视野」的目标，resize 据此判断还是不是整幅
   let si = 0;                      // 当前时间节点
   const snapY = () => SNAPS[si].y;
   const prevY = () => si > 0 ? SNAPS[si - 1].y : DATA.p0;
@@ -650,7 +668,9 @@
     const bb = bboxOf(bboxPath(b[0], b[1], b[2], b[3]));
     const padL = (!legBody.hidden && W > 760) ? 250 : 0;
     const k = Math.min((W - padL) / (bb[2] - bb[0]), H / (bb[3] - bb[1])) * 0.94;
-    setView((bb[0] + bb[2]) / 2 - padL / 2 / k, (bb[1] + bb[3]) / 2, k, animate);
+    const cx = (bb[0] + bb[2]) / 2 - padL / 2 / k, cy = (bb[1] + bb[3]) / 2;
+    lastFit = { cx, cy, k: Math.max(0.6, Math.min(60, k)) };
+    setView(cx, cy, k, animate);
   }
   const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   function setView(cx, cy, k, animate) {
@@ -972,11 +992,13 @@
   }
 
   /* ---------------- 交互 ---------------- */
+  // 地图区尺寸变了（拉窗口、转屏、进出全屏）：还是整幅的，按新尺寸重新收进；放大、拖动过的，保持倍数与画面中心
   function resize() {
     const box = document.getElementById("mapwrap").getBoundingClientRect();
+    const whole = !lastFit || (Math.abs(view.k / lastFit.k - 1) < .02 && Math.hypot(view.cx - lastFit.cx, view.cy - lastFit.cy) * view.k < 4);
     W = Math.max(300, box.width); H = Math.max(240, box.height);
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    fitTo(activeFit, false);
+    if (whole) fitTo(activeFit, false); else render();
   }
   new ResizeObserver(() => { if (stage.dataset.view === "map") resize(); }).observe(document.getElementById("mapwrap"));
   const stage = document.getElementById("stage");
@@ -1386,10 +1408,63 @@
     if (m === "map") requestAnimationFrame(() => { const keep = { ...view }; resize(); if (keep.k !== 1) { Object.assign(view, keep); render(); } });
   }
   document.querySelectorAll("[data-mode]").forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
+
+  /* ---------------- 全屏：只留说明栏与地图（各卷共用的一段，从这里到「全屏 · 完」照抄） ---------------- */
+  // 点「全屏」：给外框加 fullmap，各卷的样式据此藏起顶栏、时间轴刻度、索引栏，只留说明栏（连同播放、步进、倍速）
+  // 与地图；浏览器允许时同时进入浏览器全屏（地址栏、标签栏也去掉），不允许时（iPhone 的 Safari、嵌在别的页面里）
+  // 只藏各栏。
+  // 再点一次或按 Esc 退出；浏览器自己退出全屏（Esc、系统手势）时各栏一起回来。← → 照样切节点。
+  // o = { app 外框, button 按钮, label(on) 换按钮文字, onChange(on) 进出时各卷要做的事 }
+  function setupFullmap(o) {
+    const root = document.documentElement;
+    const can = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+    const cur = () => document.fullscreenElement || document.webkitFullscreenElement;
+    const call = (f, obj) => { try { const p = f && f.call(obj); if (p && p.catch) p.catch(() => {}); } catch (e) {} };
+    let on = false;
+    function set(v) {
+      if (v === on) return;
+      on = v;
+      if (o.onChange) o.onChange(v);
+      o.app.classList.toggle("fullmap", v);
+      o.label(v);
+    }
+    function enter() { set(true); if (can && !cur()) call(root.requestFullscreen || root.webkitRequestFullscreen, root); }
+    function exit() { set(false); if (cur()) call(document.exitFullscreen || document.webkitExitFullscreen, document); }
+    // 浏览器退出全屏时各栏一起回来；请求晚到、而这时已经点了退出，把浏览器全屏也退掉
+    const sync = () => { if (!cur()) set(false); else if (!on) call(document.exitFullscreen || document.webkitExitFullscreen, document); };
+    document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("webkitfullscreenchange", sync);
+    o.button.addEventListener("click", () => on ? exit() : enter());
+    return { get on() { return on; }, exit, label: () => o.label(on) };
+  }
+  /* ---------------- 全屏 · 完 ---------------- */
+  // 接法：中文按钮写字，英文按钮放不下字、画图标；进全屏时收起图例，退出时恢复原样
+  const FS_ICON = d => `<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const fsBtn = document.getElementById("zfs");
+  let legBefore = true;
+  const fullmap = setupFullmap({
+    app: document.querySelector(".app"), button: fsBtn,
+    label: on => {
+      if (EN()) fsBtn.innerHTML = FS_ICON(on ? "M4.5 1v3.5H1M7.5 1v3.5H11M4.5 11V7.5H1M7.5 11V7.5H11" : "M1 4.5V1h3.5M7.5 1H11v3.5M1 7.5V11h3.5M7.5 11H11V7.5");
+      else fsBtn.textContent = on ? t("fs_x") : t("fs");
+      fsBtn.title = on ? t("fs_xt") : t("fs_t");
+      fsBtn.setAttribute("aria-label", on ? t("fs_xa") : t("fs_a"));
+    },
+    // 检索框在顶栏里，全屏后看不见：进全屏时清掉检索，免得地图上莫名少了地名
+    onChange: on => {
+      tip.dataset.on = "0";
+      if (on) {
+        legBefore = !legBody.hidden; setLeg(false);
+        const q = document.getElementById("q"); if (q.value) { q.value = ""; q.dispatchEvent(new Event("input")); }
+      } else setLeg(legBefore);
+    }
+  });
+
   document.addEventListener("keydown", e => {
     if (e.target.tagName === "INPUT") return;
     if (e.key === "ArrowRight" && si < SNAPS.length - 1) { stopPlay(); setSnap(si + 1); }
     if (e.key === "ArrowLeft" && si > 0) { stopPlay(); setSnap(si - 1); }
+    if (e.key === "Escape" && fullmap.on) { fullmap.exit(); return; }   // Esc 只退出全屏，不顺带取消选中（同浏览器全屏）
     if (e.key === "Escape") { selected = null; buildStates(); render(); markRows(); tip.dataset.on = "0"; }
   });
 
@@ -1404,6 +1479,7 @@
     document.querySelectorAll("#langsw button").forEach(b => b.setAttribute("aria-pressed", b.dataset.lang === LANG ? "true" : "false"));
     playBtn.title = playT ? t("pause") : t("play");
     setLeg(!legBody.hidden);
+    fullmap.label();
     readFonts();
   }
   function setLang(l) {
